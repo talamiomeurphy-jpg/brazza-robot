@@ -1,10 +1,10 @@
 """Robot video de Brazza-Market. Usage : python robot.py generer | publier"""
-import base64, io, json, os, random, re, struct, subprocess, sys, time, unicodedata, wave
+import base64, io, json, os, random, re, signal, subprocess, sys, time, unicodedata, wave
 from datetime import date, datetime, timedelta, timezone
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-MODELES_TEXTE = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+MODELES_TEXTE = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 MODELES_VOIX = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 VOIX = "Kore"
 JOURS_ENTRE_VIDEOS = 3
@@ -50,11 +50,26 @@ def sortie_github(nom, valeur):
 
 
 # ---------- Gemini ----------
+def etape(message):
+    print(datetime.now(HEURE_CONGO).strftime("%H:%M:%S"), message, flush=True)
+
+
+class TropLong(Exception):
+    pass
+
+
+def _stop(*_):
+    raise TropLong()
+
+
 def gemini(modeles, corps):
     """Essaie chaque modele. Surcharge ou lenteur : on patiente, puis on passe au suivant."""
     erreur = ""
     for tour in range(3):
         for modele in list(modeles):
+            etape(f"Appel a {modele}...")
+            signal.signal(signal.SIGALRM, _stop)
+            signal.alarm(100)  # limite stricte par appel
             try:
                 r = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{modele}:generateContent",
@@ -67,6 +82,10 @@ def gemini(modeles, corps):
                 erreur = f"{modele} : {r.status_code} {r.text[:300]}"
             except (requests.RequestException, KeyError, IndexError, ValueError) as e:
                 erreur = f"{modele} : {type(e).__name__}"
+            except TropLong:
+                erreur = f"{modele} : aucune reponse complete en 100 s"
+            finally:
+                signal.alarm(0)
             print("Gemini :", erreur, flush=True)
         if tour < 2:
             time.sleep(60 * (tour + 1))
@@ -189,7 +208,7 @@ def habillage(phrase, chemin):
 
 
 def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *args], check=True, timeout=300)
 
 
 def monter(scenes, voix, sortie):
@@ -204,6 +223,7 @@ def monter(scenes, voix, sortie):
         images = int(t * 30) + 1
         ImageOps.fit(photo(s["image"], deja), (L, H)).save(f"travail/fond{i}.jpg", quality=92)
         habillage(s["phrase"], f"travail/texte{i}.png")
+        etape(f"Montage de la scene {i + 1}/4")
         filtre = (f"[0:v]scale={L*2}:{H*2},zoompan=z='min(zoom+0.0006,1.15)':d={images}:"
                   f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={L}x{H}:fps=30[f];"
                   f"[f][1:v]overlay=0:0,format=yuv420p[v]")
@@ -233,11 +253,15 @@ def generer():
             return
     os.makedirs("travail", exist_ok=True)
     os.makedirs("site", exist_ok=True)
+    etape("1/3 Ecriture du texte")
     script = ecrire_script(historique)
     print(json.dumps(script, ensure_ascii=False, indent=2))
+    etape("2/3 Voix")
     fabriquer_voix(" ".join(s["phrase"] for s in script["scenes"]), "travail/voix.wav")
     nom = f"video-{int(time.time())}.mp4"
+    etape("3/3 Montage")
     monter(script["scenes"], "travail/voix.wav", f"site/{nom}")
+    etape("Video terminee")
     with open("publication.json", "w", encoding="utf-8") as f:
         json.dump({"fichier": nom, "sujet": script["sujet"], "legende": script["legende"]}, f, ensure_ascii=False)
     sortie_github("video", nom)

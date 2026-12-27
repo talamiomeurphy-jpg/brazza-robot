@@ -28,6 +28,7 @@ jobs:
     environment:
       name: github-pages
     env:
+      PYTHONUNBUFFERED: "1"
       PUBLIER: ${{ (github.event_name == 'schedule' || inputs.mode == 'publier') && 'oui' || 'non' }}
     steps:
       - uses: actions/checkout@v4
