@@ -240,7 +240,7 @@ def monter(scenes, voix, sortie):
         entrees += ["-stream_loop", "-1", "-i", "musique.mp3"]
         audio = ["-filter_complex", "[2:a]volume=0.08[m];[1:a]apad[v];[v][m]amix=inputs=2:duration=shortest[a]",
                  "-map", "0:v", "-map", "[a]"]
-    ffmpeg(*entrees, *audio, "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-shortest", sortie)
+    ffmpeg(*entrees, *audio, "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-t", f"{duree + 1:.2f}", sortie)
 
 
 def generer():
