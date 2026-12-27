@@ -1,0 +1,72 @@
+name: Robot video
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "essai = fabrique sans publier ; publier = publie"
+        type: choice
+        options: [essai, publier]
+        default: essai
+  schedule:
+    - cron: "45 16 * * *"   # vers 18 h a Brazzaville ; une video tous les 3 jours
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: robot
+  cancel-in-progress: false
+
+jobs:
+  robot:
+    if: github.event_name == 'workflow_dispatch' || vars.AUTO == 'oui'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    env:
+      PUBLIER: ${{ (github.event_name == 'schedule' || inputs.mode == 'publier') && 'oui' || 'non' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Outils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install requests==2.32.3 pillow==11.0.0
+      - name: Fabriquer la video
+        id: video
+        run: python robot.py generer
+        env:
+          PROGRAMME: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      - name: Preparer la mise en ligne
+        if: steps.video.outputs.video != ''
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Mettre en ligne
+        if: steps.video.outputs.video != ''
+        id: pages
+        uses: actions/deploy-pages@v4
+      - name: Lien de la video
+        if: steps.video.outputs.video != ''
+        run: echo "Video a regarder → ${{ steps.pages.outputs.page_url }}${{ steps.video.outputs.video }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publier sur Facebook et TikTok
+        if: steps.video.outputs.video != '' && env.PUBLIER == 'oui'
+        run: python robot.py publier
+        env:
+          URL_SITE: ${{ steps.pages.outputs.page_url }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+      - name: Garder l'historique
+        if: always() && env.PUBLIER == 'oui'
+        run: |
+          git config user.name "robot-brazza"
+          git config user.email "robot@users.noreply.github.com"
+          git add historique.json
+          git diff --cached --quiet || (git commit -m "Historique" && git pull --rebase && git push)
