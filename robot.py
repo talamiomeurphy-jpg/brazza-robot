@@ -117,6 +117,14 @@ def problemes(script):
     return liste
 
 
+def lister_medias():
+    """Fichiers de medias/ : photo_* = fond plein ecran, site_* ou app_* = capture affichee en entier."""
+    if not os.path.isdir("medias"):
+        return []
+    return sorted(f for f in os.listdir("medias")
+                  if f.lower().startswith(("photo_", "site_", "app_")) and f.lower().endswith((".png", ".jpg", ".jpeg")))
+
+
 def ecrire_script(historique):
     rubrique = RUBRIQUES[int(os.environ.get("GITHUB_RUN_NUMBER", "0")) % len(RUBRIQUES)]
     deja = "; ".join(h["sujet"] for h in historique[-30:]) or "aucun"
@@ -132,8 +140,11 @@ La legende non plus ne promet pas de clients. Ecris "actuellement gratuit", jama
 
 Aucun chiffre, ni en lettres pour des statistiques, aucun prix, aucune promesse, aucune boutique ni personne
 reelle, aucun temoignage, pas de politique ni de religion. N'invente aucune fonction du site.
+Images disponibles (leur nom dit ce qu'elles montrent) : {", ".join(lister_medias()) or "aucune"}.
+Pour chaque scene, "media" = le nom exact d'une de ces images SEULEMENT si elle correspond a la phrase,
+sinon "". N'utilise pas deux fois la meme. site_ et app_ sont des captures de Brazza-Market.
 Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hashtags",
-"scenes": [{{"phrase": "...", "image": "2 mots anglais pour une photo (objet ou lieu)"}}]}}"""
+"scenes": [{{"phrase": "...", "image": "2 mots anglais pour une photo (objet ou lieu)", "media": ""}}]}}"""
     retour = ""
     for _ in range(5):
         script = gemini_json(consigne + retour)
@@ -183,12 +194,6 @@ def choisir_image(candidates, phrase):
 
 
 def photo(mots, deja, phrase):
-    locales = [f for f in (os.listdir("photos") if os.path.isdir("photos") else [])
-               if f.lower().endswith((".jpg", ".jpeg", ".png")) and f not in deja]
-    if locales:  # tes propres photos passent en premier
-        f = random.choice(locales)
-        deja.add(f)
-        return ImageOps.exif_transpose(Image.open(os.path.join("photos", f))).convert("RGB")
     candidates = []
     for recherche in ("african " + mots, "african smartphone", "africa market people"):
         r = requests.get("https://pixabay.com/api/", params={
@@ -224,20 +229,32 @@ def couper(dessin, texte, police, largeur):
     return [l for l in lignes + [ligne] if l]
 
 
-def habillage(phrase, chemin):
-    calque = Image.new("RGBA", (L, H), (0, 0, 0, 90))
+def habillage(phrase, chemin, capture=None):
+    """Calque pose sur le fond : logo, texte, adresse et, le cas echeant, la capture entiere."""
+    calque = Image.new("RGBA", (L, H), (0, 0, 0, 0 if capture else 90))
     d = ImageDraw.Draw(calque)
-    marque = ImageFont.truetype(POLICE, 60)
-    d.rounded_rectangle((210, 180, 870, 290), 30, fill=(27, 122, 61, 255))
-    d.text((L / 2, 235), "BRAZZA-MARKET", font=marque, fill="white", anchor="mm")
-    police = ImageFont.truetype(POLICE, 72)
-    lignes = couper(d, phrase, police, 860)
-    haut = 900 - len(lignes) * 48
-    d.rounded_rectangle((60, haut - 50, 1020, haut + len(lignes) * 96 + 40), 40, fill=(0, 0, 0, 170))
+    if os.path.exists("medias/logo.png"):  # le logo est toujours affiche
+        logo = ImageOps.contain(Image.open("medias/logo.png").convert("RGBA"), (270, 270))
+        cx, cy = L // 2, 235
+        d.ellipse((cx - 145, cy - 145, cx + 145, cy + 145), fill="white")
+        calque.alpha_composite(logo, (cx - logo.width // 2, cy - logo.height // 2))
+    else:
+        d.rounded_rectangle((210, 180, 870, 290), 30, fill=(27, 122, 61, 255))
+        d.text((L / 2, 235), "BRAZZA-MARKET", font=ImageFont.truetype(POLICE, 60), fill="white", anchor="mm")
+    if capture:
+        image = ImageOps.contain(capture, (900, 700))
+        calque.paste(image, ((L - image.width) // 2, 410 + (700 - image.height) // 2))
+    taille, pas = (52, 70) if capture else (72, 96)
+    police = ImageFont.truetype(POLICE, taille)
+    lignes = couper(d, phrase, police, 880)
+    centre = 1300 if capture else 900
+    haut = centre - len(lignes) * pas // 2
+    d.rounded_rectangle((60, haut - 30, 1020, haut + len(lignes) * pas + 30), 40, fill=(0, 0, 0, 170))
     for i, ligne in enumerate(lignes):
-        d.text((L / 2, haut + i * 96 + 40), ligne, font=police, fill="white", anchor="mm")
-    d.rounded_rectangle((230, 1420, 850, 1520), 50, fill=(242, 153, 0, 255))
-    d.text((L / 2, 1470), "brazza-market.cg", font=ImageFont.truetype(POLICE, 52), fill="white", anchor="mm")
+        d.text((L / 2, haut + i * pas + pas / 2), ligne, font=police, fill="white", anchor="mm")
+    bas = 1520 if capture else 1420
+    d.rounded_rectangle((230, bas, 850, bas + 90), 45, fill=(242, 153, 0, 255))
+    d.text((L / 2, bas + 45), "brazza-market.cg", font=ImageFont.truetype(POLICE, 52), fill="white", anchor="mm")
     calque.save(chemin)
 
 
@@ -255,8 +272,19 @@ def monter(scenes, voix, sortie):
     for i, s in enumerate(scenes):
         t = duree * len(s["phrase"]) / total + (1.0 if i == 3 else 0)
         images = int(t * 30) + 1
-        ImageOps.fit(photo(s["image"], deja, s["phrase"]), (L, H)).save(f"travail/fond{i}.jpg", quality=92)
-        habillage(s["phrase"], f"travail/texte{i}.png")
+        nom_media, capture = s.get("media") or "", None
+        if nom_media in lister_medias() and nom_media not in deja:
+            deja.add(nom_media)
+            image = ImageOps.exif_transpose(Image.open(os.path.join("medias", nom_media))).convert("RGB")
+            if nom_media.lower().startswith("photo_"):
+                fond = image
+            else:
+                capture, fond = image, Image.new("RGB", (L, H), (20, 90, 50))
+            etape(f"Image de l'album : {nom_media}")
+        else:
+            fond = photo(s["image"], deja, s["phrase"])
+        ImageOps.fit(fond, (L, H)).save(f"travail/fond{i}.jpg", quality=92)
+        habillage(s["phrase"], f"travail/texte{i}.png", capture)
         etape(f"Montage de la scene {i + 1}/4")
         filtre = (f"[0:v]scale={L*2}:{H*2},zoompan=z='min(zoom+0.0006,1.15)':d={images}:"
                   f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={L}x{H}:fps=30[f];"
