@@ -1,5 +1,5 @@
 """Robot video de Brazza-Market. Usage : python robot.py generer | publier"""
-import base64, io, json, os, random, re, signal, subprocess, sys, time, unicodedata, wave
+import base64, io, json, os, random, re, shutil, signal, subprocess, sys, time, unicodedata, wave
 from datetime import date, datetime, timedelta, timezone
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -189,139 +189,29 @@ def fabriquer_voix(texte, chemin):
 
 
 # ---------- Images et montage ----------
-def couper(dessin, texte, police, largeur):
-    lignes, ligne = [], ""
-    for mot in texte.split():
-        essai = (ligne + " " + mot).strip()
-        if dessin.textlength(essai, font=police) <= largeur or not ligne:
-            ligne = essai
-        else:
-            lignes.append(ligne); ligne = mot
-    return lignes + [ligne]
-
-
-def bloc(d, texte, y, taille, largeur=900, fond=(10, 40, 25, 215)):
-    """Texte centre dans une boite ; le mot le plus long est mis en jaune."""
-    police = ImageFont.truetype(POLICE, taille)
-    lignes, pas = couper(d, texte, police, largeur), int(taille * 1.3)
-    large = max(d.textlength(l, font=police) for l in lignes)
-    d.rounded_rectangle((L / 2 - large / 2 - 40, y - 25, L / 2 + large / 2 + 40, y + pas * len(lignes) + 25), 36, fill=fond)
-    fort = max(texte.split(), key=len)
-    for i, ligne in enumerate(lignes):
-        x = L / 2 - d.textlength(ligne, font=police) / 2
-        for mot in ligne.split():
-            d.text((x, y + i * pas), mot, font=police, fill=(255, 205, 40) if mot == fort else "white",
-                   stroke_width=3, stroke_fill="black")
-            x += d.textlength(mot + " ", font=police)
-
-
-def morceaux_de_phrase(phrase):
-    mots, sortie = phrase.split(), []
-    while mots:
-        n = len(mots) if len(mots) <= 4 else 3
-        sortie.append(" ".join(mots[:n])); mots = mots[n:]
-    return sortie
-
-
-def calque(chemin, dessiner):
-    image = Image.new("RGBA", (L, H), (0, 0, 0, 0))
-    dessiner(ImageDraw.Draw(image), image)
-    image.save(chemin)
-
-
-def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *args], check=True, timeout=600)
-
-
 def monter(scenes, voix, sortie, titre=""):
     with wave.open(voix) as w:
         duree = w.getnframes() / w.getframerate()
     if not 12 <= duree <= 45:
         sys.exit(f"ERREUR : voix de {duree:.0f} s, hors limites. Rien n'est publie.")
-    X, FIN = 0.4, 3.0  # transition et carte de fin
+    public = "remotion/public"
+    shutil.rmtree(public, ignore_errors=True)
+    os.makedirs(public)
     total = sum(len(s["phrase"]) for s in scenes)
-    temps = [duree * len(s["phrase"]) / total for s in scenes]
-    mouvements = [("1.0+0.14*on/{n}", "0.5"), ("1.14-0.14*on/{n}", "0.5"), ("1.14", "on/{n}"), ("1.14", "1-on/{n}")]
-    for i, s in enumerate(scenes):
-        etape(f"Montage de la scene {i + 1}/4 : {s['media']}")
-        image = ImageOps.exif_transpose(Image.open(os.path.join("medias", s["media"]))).convert("RGB")
-        if not s["media"].lower().startswith("photo_"):  # capture : entiere sur fond vert
-            fond = Image.new("RGB", (L, H), (16, 75, 45))
-            capture = ImageOps.contain(image, (900, 1100))
-            fond.paste(capture, ((L - capture.width) // 2, 200))
-            image = fond
-        ImageOps.fit(image, (L * 2, H * 2)).save(f"travail/fond{i}.jpg", quality=92)
-        longueur = temps[i] + X
-        n = int(longueur * 30) + 1
-        z, px = (v.format(n=n) for v in mouvements[i % 4])
-        filtre = (f"[0:v]zoompan=z='{z}':x='(iw-iw/zoom)*({px})':y='(ih-ih/zoom)/2':d={n}:s={L}x{H}:fps=30[v0]")
-        entrees = ["-i", f"travail/fond{i}.jpg"]
-        parts = morceaux_de_phrase(s["phrase"])
-        poids, debut = sum(len(p) for p in parts), 0.0
-        for k, texte in enumerate(parts):
-            fin = longueur if k == len(parts) - 1 else debut + temps[i] * len(texte) / poids
-
-            def dessiner(d, _, texte=texte):
-                bloc(d, texte, 1180, 80)
-
-            calque(f"travail/t{i}_{k}.png", dessiner)
-            entrees += ["-i", f"travail/t{i}_{k}.png"]
-            filtre += f";[v{k}][{k + 1}:v]overlay=0:'if(lt(t-{debut:.2f},0.22),70*pow(1-(t-{debut:.2f})/0.22,2),0)':enable='between(t,{debut:.2f},{fin - 0.01:.2f})'[v{k + 1}]"
-            debut = fin
-        n_v = len(parts)
-        if i == 0 and titre:  # le titre glisse depuis la gauche
-            calque("travail/titre.png", lambda d, _: bloc(d, titre, 330, 58, 820, (242, 153, 0, 240)))
-            entrees += ["-i", "travail/titre.png"]
-            filtre += f";[v{n_v}][{n_v + 1}:v]overlay=x='if(lt(t,0.5),-main_w*pow(1-t/0.5,3),0)':y=0[v{n_v + 1}]"
-            n_v += 1
-        ffmpeg(*entrees, "-filter_complex", filtre + f";[v{n_v}]format=yuv420p[v]", "-map", "[v]",
-               "-frames:v", str(n), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"travail/scene{i}.mp4")
-
-    logo = Image.open("medias/logo.png").convert("RGBA")
-
-    calques = [
-        lambda d, image: (d.ellipse((L / 2 - 270, 330, L / 2 + 270, 870), fill="white"),
-                          image.alpha_composite(ImageOps.contain(logo, (460, 460)),
-                                                ((L - ImageOps.contain(logo, (460, 460)).width) // 2,
-                                                 600 - ImageOps.contain(logo, (460, 460)).height // 2))),
-        lambda d, _: bloc(d, "Inscris ton commerce sur Brazza-Market", 960, 68, fond=(0, 0, 0, 0)),
-        lambda d, _: bloc(d, "brazza-market.cg", 1280, 70, fond=(242, 153, 0, 255)),
-    ]
-    entrees = ["-f", "lavfi", "-i", f"color=c=0x104B2D:s={L}x{H}:r=30:d={FIN}"]
-    filtre, courant = [], "0:v"
-    for k, (dessin, depart) in enumerate(zip(calques, (0.1, 0.55, 1.0))):
-        calque(f"travail/fin{k}.png", dessin)
-        entrees += ["-loop", "1", "-framerate", "30", "-t", f"{FIN:.2f}", "-i", f"travail/fin{k}.png"]
-        y = f"if(lt(t,{depart}),main_h,if(lt(t-{depart},0.45),600*pow(1-(t-{depart})/0.45,3),0))"
-        filtre.append(f"[{courant}][{k + 1}:v]overlay=0:'{y}'[f{k}]")
-        courant = f"f{k}"
-    ffmpeg(*entrees, "-filter_complex", ";".join(filtre) + f";[{courant}]format=yuv420p[v]", "-map", "[v]",
-           "-t", f"{FIN:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "travail/scene4.mp4")
-
-    def coin(d, image):  # logo en haut a droite, sur toute la video
-        d.ellipse((L - 240, 90, L - 40, 290), fill="white")
-        petit = ImageOps.contain(logo, (170, 170))
-        image.alpha_composite(petit, (L - 140 - petit.width // 2, 190 - petit.height // 2))
-
-    calque("travail/logo.png", coin)
-    Image.new("RGB", (L, 14), (242, 153, 0)).save("travail/barre.png")
-    entrees = [a for i in range(5) for a in ("-i", f"travail/scene{i}.mp4")]
-    entrees += ["-i", "travail/logo.png", "-i", "travail/barre.png", "-i", voix]
-    filtre, courant, offset = [], "0:v", 0.0
-    for i, effet in enumerate(["wipeleft", "slideup", "circleopen", "fade"]):
-        offset += temps[i]
-        filtre.append(f"[{courant}][{i + 1}:v]xfade=transition={effet}:duration={X}:offset={offset:.3f}[x{i}]")
-        courant = f"x{i}"
-    longueur = duree + FIN
-    filtre.append(f"[{courant}][5:v]overlay=0:0[l];[l][6:v]overlay=x='-W+main_w*t/{longueur:.2f}':y=H-h[v]".replace("-W+", "-w+").replace("y=H-h", "y=main_h-h"))
-    if os.path.exists("musique.mp3"):  # facultatif : une musique libre de droits
-        entrees += ["-stream_loop", "-1", "-i", "musique.mp3"]
-        filtre.append("[7:a]apad[p];[8:a]volume=0.08[m];[p][m]amix=inputs=2:duration=longest[a]")
-    else:
-        filtre.append("[7:a]apad[a]")
-    ffmpeg(*entrees, "-filter_complex", ";".join(filtre), "-map", "[v]", "-map", "[a]", "-r", "30",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-ar", "44100", "-t", f"{longueur:.2f}", sortie)
+    donnees_video = {"titre": titre, "musique": os.path.exists("musique.mp3"), "scenes": []}
+    for s in scenes:
+        shutil.copy(os.path.join("medias", s["media"]), public)
+        donnees_video["scenes"].append({"media": s["media"], "phrase": s["phrase"],
+                                        "duree": round(duree * len(s["phrase"]) / total * 30)})
+    shutil.copy("medias/logo.png", public)
+    shutil.copy(voix, os.path.join(public, "voix.wav"))
+    if donnees_video["musique"]:
+        shutil.copy("musique.mp3", public)
+    with open("remotion/donnees.json", "w", encoding="utf-8") as f:
+        json.dump(donnees_video, f, ensure_ascii=False)
+    etape("Animation avec Remotion (quelques minutes)")
+    subprocess.run(["npx", "remotion", "render", "src/index.jsx", "exemple", os.path.abspath(sortie),
+                    "--props=donnees.json", "--log=error"], cwd="remotion", check=True, timeout=900)
 
 
 def generer():

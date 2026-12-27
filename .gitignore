@@ -2,3 +2,7 @@ __pycache__/
 travail/
 site/
 publication.json
+
+remotion/node_modules/
+remotion/public/
+remotion/donnees.json
