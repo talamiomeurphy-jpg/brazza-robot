@@ -12,11 +12,17 @@ L, H = 1080, 1920
 POLICE = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 HEURE_CONGO = timezone(timedelta(hours=1))
 
+FICHE = """CE QU'EST BRAZZA-MARKET : un annuaire en ligne des commerces de Brazzaville (brazza-market.cg).
+Un client y cherche un commerce par arrondissement ou par categorie, puis le contacte directement, par exemple sur WhatsApp.
+Un commercant y inscrit sa boutique ; l'inscription est actuellement gratuite. Public : des habitants qui utilisent leur telephone.
+CE QUE CE N'EST PAS : pas une boutique en ligne, pas une place de marche. Brazza-Market ne vend rien, ne livre rien,
+n'encaisse aucun paiement, n'a ni panier ni commande, ne fixe aucun prix et ne garantit ni clients ni ventes."""
+
 RUBRIQUES = [
-    "Vendre mieux a Brazzaville : un conseil concret pour un commercant (photo, WhatsApp, prix, livraison, paiement mobile).",
-    "Brazza-Market en bref : annuaire gratuit des commerces de Brazzaville, contact WhatsApp direct, recherche par quartier.",
-    "Brazzaville, comment ca marche : le commerce dans les arrondissements (Makelekele, Bacongo, Poto-Poto, Moungali, Ouenze, Talangai, Mfilou, Madibou, Djiri).",
-    "Appel direct : un commercant de Brazzaville doit inscrire gratuitement sa boutique sur Brazza-Market.",
+    "Commercant : des habitants cherchent des commerces sur leur telephone, presente ta boutique dans l'annuaire.",
+    "Client : comment trouver un commerce a Brazzaville par arrondissement ou categorie, puis le contacter.",
+    "Conseil au commercant : de belles photos et une description claire de son activite.",
+    "Conseil au commercant : repondre vite et poliment aux messages WhatsApp.",
 ]
 REPERES_LOCAUX = ["brazzaville", "bacongo", "poto-poto", "moungali", "ouenze", "talangai",
                   "makelekele", "mfilou", "madibou", "djiri", "mtn", "airtel", "whatsapp", "mbote"]
@@ -130,6 +136,8 @@ def ecrire_script(historique):
     deja = "; ".join(h["sujet"] for h in historique[-30:]) or "aucun"
     consigne = f"""Tu ecris une video verticale de 20 a 30 secondes pour Brazza-Market (brazza-market.cg),
 annuaire des commerces de Brazzaville. Public principal : les commercants.
+{FICHE}
+N'affirme RIEN sur Brazza-Market qui ne soit pas dans cette fiche.
 Rubrique : {rubrique}
 Sujets deja traites, a ne pas repeter : {deja}
 Regles : francais simple, avec les accents. 4 phrases courtes, 45 a 65 mots au total. La 1re accroche,
@@ -156,7 +164,8 @@ Reponds en JSON : {{"sujet": "titre accrocheur de 3 a 6 mots", "legende": "texte
                 "l'inscription actuellement gratuite sont AUTORISES. Encourager (etre visible, etre trouve) est autorise. "
                 "Refuse seulement : un resultat garanti, un chiffre ou un prix invente, une fonction inventee, "
                 "une personne ou une AUTRE boutique nommee, un temoignage, un sujet politique ou religieux, une faute de francais, "
-                "ou un conseil dangereux. Reponds en JSON {\"ok\": true|false, \"raison\": \"...\"}.\n"
+                "ou un conseil dangereux. Refuse aussi toute affirmation sur Brazza-Market absente de cette fiche ou contraire : " + FICHE + " "
+                "Reponds en JSON {\"ok\": true|false, \"raison\": \"...\"}.\n"
                 + json.dumps(script, ensure_ascii=False))
             if avis.get("ok") is True:
                 return script
@@ -254,29 +263,40 @@ def monter(scenes, voix, sortie, titre=""):
 
             def dessiner(d, _, texte=texte):
                 bloc(d, texte, 1180, 80)
-                if i == 0 and titre:
-                    bloc(d, titre, 330, 58, 820, (242, 153, 0, 240))
 
             calque(f"travail/t{i}_{k}.png", dessiner)
             entrees += ["-i", f"travail/t{i}_{k}.png"]
-            filtre += f";[v{k}][{k + 1}:v]overlay=0:0:enable='between(t,{debut:.2f},{fin - 0.01:.2f})'[v{k + 1}]"
+            filtre += f";[v{k}][{k + 1}:v]overlay=0:'if(lt(t-{debut:.2f},0.22),70*pow(1-(t-{debut:.2f})/0.22,2),0)':enable='between(t,{debut:.2f},{fin - 0.01:.2f})'[v{k + 1}]"
             debut = fin
-        ffmpeg(*entrees, "-filter_complex", filtre + f";[v{len(parts)}]format=yuv420p[v]", "-map", "[v]",
+        n_v = len(parts)
+        if i == 0 and titre:  # le titre glisse depuis la gauche
+            calque("travail/titre.png", lambda d, _: bloc(d, titre, 330, 58, 820, (242, 153, 0, 240)))
+            entrees += ["-i", "travail/titre.png"]
+            filtre += f";[v{n_v}][{n_v + 1}:v]overlay=x='if(lt(t,0.5),-main_w*pow(1-t/0.5,3),0)':y=0[v{n_v + 1}]"
+            n_v += 1
+        ffmpeg(*entrees, "-filter_complex", filtre + f";[v{n_v}]format=yuv420p[v]", "-map", "[v]",
                "-frames:v", str(n), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"travail/scene{i}.mp4")
 
     logo = Image.open("medias/logo.png").convert("RGBA")
 
-    def carte(d, image):
-        d.rectangle((0, 0, L, H), fill=(16, 75, 45, 255))
-        grand = ImageOps.contain(logo, (460, 460))
-        d.ellipse((L / 2 - 270, 330, L / 2 + 270, 870), fill="white")
-        image.alpha_composite(grand, ((L - grand.width) // 2, 600 - grand.height // 2))
-        bloc(d, "Inscris ton commerce sur Brazza-Market", 960, 68, fond=(0, 0, 0, 0))
-        bloc(d, "brazza-market.cg", 1280, 70, fond=(242, 153, 0, 255))
-
-    calque("travail/fin.png", carte)
-    ffmpeg("-loop", "1", "-framerate", "30", "-i", "travail/fin.png", "-t", f"{FIN:.2f}", "-vf", "format=yuv420p",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "travail/scene4.mp4")
+    calques = [
+        lambda d, image: (d.ellipse((L / 2 - 270, 330, L / 2 + 270, 870), fill="white"),
+                          image.alpha_composite(ImageOps.contain(logo, (460, 460)),
+                                                ((L - ImageOps.contain(logo, (460, 460)).width) // 2,
+                                                 600 - ImageOps.contain(logo, (460, 460)).height // 2))),
+        lambda d, _: bloc(d, "Inscris ton commerce sur Brazza-Market", 960, 68, fond=(0, 0, 0, 0)),
+        lambda d, _: bloc(d, "brazza-market.cg", 1280, 70, fond=(242, 153, 0, 255)),
+    ]
+    entrees = ["-f", "lavfi", "-i", f"color=c=0x104B2D:s={L}x{H}:r=30:d={FIN}"]
+    filtre, courant = [], "0:v"
+    for k, (dessin, depart) in enumerate(zip(calques, (0.1, 0.55, 1.0))):
+        calque(f"travail/fin{k}.png", dessin)
+        entrees += ["-loop", "1", "-framerate", "30", "-t", f"{FIN:.2f}", "-i", f"travail/fin{k}.png"]
+        y = f"if(lt(t,{depart}),main_h,if(lt(t-{depart},0.45),600*pow(1-(t-{depart})/0.45,3),0))"
+        filtre.append(f"[{courant}][{k + 1}:v]overlay=0:'{y}'[f{k}]")
+        courant = f"f{k}"
+    ffmpeg(*entrees, "-filter_complex", ";".join(filtre) + f";[{courant}]format=yuv420p[v]", "-map", "[v]",
+           "-t", f"{FIN:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "travail/scene4.mp4")
 
     def coin(d, image):  # logo en haut a droite, sur toute la video
         d.ellipse((L - 240, 90, L - 40, 290), fill="white")
