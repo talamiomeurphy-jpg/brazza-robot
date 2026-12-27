@@ -102,8 +102,8 @@ def gemini_json(consigne):
 def problemes(script):
     """Controles automatiques. Liste vide = script accepte."""
     scenes = script.get("scenes", [])
-    if len(scenes) != 4 or not all(s.get("phrase") and s.get("image") for s in scenes):
-        return ["il faut exactement 4 scenes avec phrase et image"]
+    if len(scenes) != 4 or not all(s.get("phrase") and s.get("media") in lister_medias() for s in scenes) or len({s["media"] for s in scenes}) != 4:
+        return ["il faut 4 scenes, chacune avec une phrase et une image DIFFERENTE de la liste"]
     texte = " ".join(s["phrase"] for s in scenes)
     tout = sans_accents(texte + " " + script.get("legende", ""))
     liste = []
@@ -140,11 +140,11 @@ La legende non plus ne promet pas de clients. Ecris "actuellement gratuit", jama
 
 Aucun chiffre, ni en lettres pour des statistiques, aucun prix, aucune promesse, aucune boutique ni personne
 reelle, aucun temoignage, pas de politique ni de religion. N'invente aucune fonction du site.
-Images disponibles (leur nom dit ce qu'elles montrent) : {", ".join(lister_medias()) or "aucune"}.
-Pour chaque scene, "media" = le nom exact d'une de ces images SEULEMENT si elle correspond a la phrase,
-sinon "". N'utilise pas deux fois la meme. site_ et app_ sont des captures de Brazza-Market.
-Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hashtags",
-"scenes": [{{"phrase": "...", "image": "2 mots anglais pour une photo (objet ou lieu)", "media": ""}}]}}"""
+Images disponibles (leur nom dit ce qu'elles montrent) : {", ".join(random.sample(lister_medias(), len(lister_medias())))}.
+Chaque scene DOIT avoir "media" = le nom exact d'une image de la liste, la plus proche de la phrase.
+Quatre images differentes. N'utilise aucune autre image. site_ et app_ sont des captures de Brazza-Market.
+Reponds en JSON : {{"sujet": "titre accrocheur de 3 a 6 mots", "legende": "texte de publication avec 3 hashtags",
+"scenes": [{{"phrase": "...", "media": "photo_....jpg"}}]}}"""
     retour = ""
     for _ in range(5):
         script = gemini_json(consigne + retour)
@@ -180,129 +180,128 @@ def fabriquer_voix(texte, chemin):
 
 
 # ---------- Images et montage ----------
-def choisir_image(candidates, phrase):
-    parts = [{"text": "Publicite pour des habitants de Brazzaville (Congo) qui utilisent leur telephone. Phrase : " + phrase +
-              "\nChoisis la photo qui montre clairement un contexte africain (personnes africaines, rue ou marche "
-              "d'Afrique subsaharienne). A defaut, un gros plan de telephone sans personne ni ordinateur. "
-              "Refuse tout ordinateur et tout decor visiblement europeen, americain ou asiatique. "
-              "Reponds en JSON {\"choix\": numero} ou {\"choix\": 0} si aucune ne convient."}]
-    for n, (_, contenu) in enumerate(candidates, 1):
-        parts += [{"text": f"Photo {n}"}, {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(contenu).decode()}}]
-    rep = gemini(MODELES_TEXTE, {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json"}})
-    n = json.loads("".join(p.get("text", "") for p in rep)).get("choix", 0)
-    return candidates[n - 1][0] if isinstance(n, int) and 1 <= n <= len(candidates) else None
-
-
-def photo(mots, deja, phrase):
-    candidates = []
-    for recherche in ("african " + mots, "african smartphone", "africa market people"):
-        r = requests.get("https://pixabay.com/api/", params={
-            "key": secret("PIXABAY_API_KEY"), "q": recherche[:100], "image_type": "photo",
-            "safesearch": "true", "per_page": 30}, timeout=60)
-        r.raise_for_status()
-        choix = [h for h in r.json()["hits"] if h["id"] not in deja
-                 and h["id"] not in [c[0]["id"] for c in candidates]
-                 and not any(x in h.get("tags", "") for x in ("laptop", "computer", "notebook"))]
-        for h in choix[:3]:
-            apercu = requests.get(h["webformatURL"], timeout=60)
-            apercu.raise_for_status()
-            candidates.append((h, apercu.content))
-    h = choisir_image(candidates, phrase) if candidates else None
-    if h:
-        deja.add(h["id"])
-        contenu = requests.get(h["largeImageURL"], timeout=60)
-        contenu.raise_for_status()
-        return Image.open(io.BytesIO(contenu.content)).convert("RGB")
-    print("Aucune photo adaptee : fond uni.")
-    return Image.new("RGB", (L, H), (20, 90, 50))
-
-
-
 def couper(dessin, texte, police, largeur):
     lignes, ligne = [], ""
     for mot in texte.split():
         essai = (ligne + " " + mot).strip()
-        if dessin.textlength(essai, font=police) <= largeur:
+        if dessin.textlength(essai, font=police) <= largeur or not ligne:
             ligne = essai
         else:
             lignes.append(ligne); ligne = mot
-    return [l for l in lignes + [ligne] if l]
+    return lignes + [ligne]
 
 
-def habillage(phrase, chemin, capture=None):
-    """Calque pose sur le fond : logo, texte, adresse et, le cas echeant, la capture entiere."""
-    calque = Image.new("RGBA", (L, H), (0, 0, 0, 0 if capture else 90))
-    d = ImageDraw.Draw(calque)
-    if os.path.exists("medias/logo.png"):  # le logo est toujours affiche
-        logo = ImageOps.contain(Image.open("medias/logo.png").convert("RGBA"), (270, 270))
-        cx, cy = L // 2, 235
-        d.ellipse((cx - 145, cy - 145, cx + 145, cy + 145), fill="white")
-        calque.alpha_composite(logo, (cx - logo.width // 2, cy - logo.height // 2))
-    else:
-        d.rounded_rectangle((210, 180, 870, 290), 30, fill=(27, 122, 61, 255))
-        d.text((L / 2, 235), "BRAZZA-MARKET", font=ImageFont.truetype(POLICE, 60), fill="white", anchor="mm")
-    if capture:
-        image = ImageOps.contain(capture, (900, 700))
-        calque.paste(image, ((L - image.width) // 2, 410 + (700 - image.height) // 2))
-    taille, pas = (52, 70) if capture else (72, 96)
+def bloc(d, texte, y, taille, largeur=900, fond=(10, 40, 25, 215)):
+    """Texte centre dans une boite ; le mot le plus long est mis en jaune."""
     police = ImageFont.truetype(POLICE, taille)
-    lignes = couper(d, phrase, police, 880)
-    centre = 1300 if capture else 900
-    haut = centre - len(lignes) * pas // 2
-    d.rounded_rectangle((60, haut - 30, 1020, haut + len(lignes) * pas + 30), 40, fill=(0, 0, 0, 170))
+    lignes, pas = couper(d, texte, police, largeur), int(taille * 1.3)
+    large = max(d.textlength(l, font=police) for l in lignes)
+    d.rounded_rectangle((L / 2 - large / 2 - 40, y - 25, L / 2 + large / 2 + 40, y + pas * len(lignes) + 25), 36, fill=fond)
+    fort = max(texte.split(), key=len)
     for i, ligne in enumerate(lignes):
-        d.text((L / 2, haut + i * pas + pas / 2), ligne, font=police, fill="white", anchor="mm")
-    bas = 1520 if capture else 1420
-    d.rounded_rectangle((230, bas, 850, bas + 90), 45, fill=(242, 153, 0, 255))
-    d.text((L / 2, bas + 45), "brazza-market.cg", font=ImageFont.truetype(POLICE, 52), fill="white", anchor="mm")
-    calque.save(chemin)
+        x = L / 2 - d.textlength(ligne, font=police) / 2
+        for mot in ligne.split():
+            d.text((x, y + i * pas), mot, font=police, fill=(255, 205, 40) if mot == fort else "white",
+                   stroke_width=3, stroke_fill="black")
+            x += d.textlength(mot + " ", font=police)
+
+
+def morceaux_de_phrase(phrase):
+    mots, sortie = phrase.split(), []
+    while mots:
+        n = len(mots) if len(mots) <= 4 else 3
+        sortie.append(" ".join(mots[:n])); mots = mots[n:]
+    return sortie
+
+
+def calque(chemin, dessiner):
+    image = Image.new("RGBA", (L, H), (0, 0, 0, 0))
+    dessiner(ImageDraw.Draw(image), image)
+    image.save(chemin)
 
 
 def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *args], check=True, timeout=300)
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *args], check=True, timeout=600)
 
 
-def monter(scenes, voix, sortie):
+def monter(scenes, voix, sortie, titre=""):
     with wave.open(voix) as w:
         duree = w.getnframes() / w.getframerate()
     if not 12 <= duree <= 45:
         sys.exit(f"ERREUR : voix de {duree:.0f} s, hors limites. Rien n'est publie.")
+    X, FIN = 0.4, 3.0  # transition et carte de fin
     total = sum(len(s["phrase"]) for s in scenes)
-    deja, morceaux = set(), []
+    temps = [duree * len(s["phrase"]) / total for s in scenes]
+    mouvements = [("1.0+0.14*on/{n}", "0.5"), ("1.14-0.14*on/{n}", "0.5"), ("1.14", "on/{n}"), ("1.14", "1-on/{n}")]
     for i, s in enumerate(scenes):
-        t = duree * len(s["phrase"]) / total + (1.0 if i == 3 else 0)
-        images = int(t * 30) + 1
-        nom_media, capture = s.get("media") or "", None
-        if nom_media in lister_medias() and nom_media not in deja:
-            deja.add(nom_media)
-            image = ImageOps.exif_transpose(Image.open(os.path.join("medias", nom_media))).convert("RGB")
-            if nom_media.lower().startswith("photo_"):
-                fond = image
-            else:
-                capture, fond = image, Image.new("RGB", (L, H), (20, 90, 50))
-            etape(f"Image de l'album : {nom_media}")
-        else:
-            fond = photo(s["image"], deja, s["phrase"])
-        ImageOps.fit(fond, (L, H)).save(f"travail/fond{i}.jpg", quality=92)
-        habillage(s["phrase"], f"travail/texte{i}.png", capture)
-        etape(f"Montage de la scene {i + 1}/4")
-        filtre = (f"[0:v]scale={L*2}:{H*2},zoompan=z='min(zoom+0.0006,1.15)':d={images}:"
-                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={L}x{H}:fps=30[f];"
-                  f"[f][1:v]overlay=0:0,format=yuv420p[v]")
-        ffmpeg("-i", f"travail/fond{i}.jpg", "-i", f"travail/texte{i}.png", "-filter_complex", filtre,
-               "-map", "[v]", "-frames:v", str(images), "-c:v", "libx264", "-preset", "veryfast",
-               f"travail/scene{i}.mp4")
-        morceaux.append(f"file 'scene{i}.mp4'")
-    with open("travail/liste.txt", "w") as f:
-        f.write("\n".join(morceaux))
-    ffmpeg("-f", "concat", "-safe", "0", "-i", "travail/liste.txt", "-c", "copy", "travail/muet.mp4")
-    entrees = ["-i", "travail/muet.mp4", "-i", voix]
-    audio = ["-af", "apad", "-map", "0:v", "-map", "1:a"]
+        etape(f"Montage de la scene {i + 1}/4 : {s['media']}")
+        image = ImageOps.exif_transpose(Image.open(os.path.join("medias", s["media"]))).convert("RGB")
+        if not s["media"].lower().startswith("photo_"):  # capture : entiere sur fond vert
+            fond = Image.new("RGB", (L, H), (16, 75, 45))
+            capture = ImageOps.contain(image, (900, 1100))
+            fond.paste(capture, ((L - capture.width) // 2, 200))
+            image = fond
+        ImageOps.fit(image, (L * 2, H * 2)).save(f"travail/fond{i}.jpg", quality=92)
+        longueur = temps[i] + X
+        n = int(longueur * 30) + 1
+        z, px = (v.format(n=n) for v in mouvements[i % 4])
+        filtre = (f"[0:v]zoompan=z='{z}':x='(iw-iw/zoom)*({px})':y='(ih-ih/zoom)/2':d={n}:s={L}x{H}:fps=30[v0]")
+        entrees = ["-i", f"travail/fond{i}.jpg"]
+        parts = morceaux_de_phrase(s["phrase"])
+        poids, debut = sum(len(p) for p in parts), 0.0
+        for k, texte in enumerate(parts):
+            fin = longueur if k == len(parts) - 1 else debut + temps[i] * len(texte) / poids
+
+            def dessiner(d, _, texte=texte):
+                bloc(d, texte, 1180, 80)
+                if i == 0 and titre:
+                    bloc(d, titre, 330, 58, 820, (242, 153, 0, 240))
+
+            calque(f"travail/t{i}_{k}.png", dessiner)
+            entrees += ["-i", f"travail/t{i}_{k}.png"]
+            filtre += f";[v{k}][{k + 1}:v]overlay=0:0:enable='between(t,{debut:.2f},{fin - 0.01:.2f})'[v{k + 1}]"
+            debut = fin
+        ffmpeg(*entrees, "-filter_complex", filtre + f";[v{len(parts)}]format=yuv420p[v]", "-map", "[v]",
+               "-frames:v", str(n), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"travail/scene{i}.mp4")
+
+    logo = Image.open("medias/logo.png").convert("RGBA")
+
+    def carte(d, image):
+        d.rectangle((0, 0, L, H), fill=(16, 75, 45, 255))
+        grand = ImageOps.contain(logo, (460, 460))
+        d.ellipse((L / 2 - 270, 330, L / 2 + 270, 870), fill="white")
+        image.alpha_composite(grand, ((L - grand.width) // 2, 600 - grand.height // 2))
+        bloc(d, "Inscris ton commerce sur Brazza-Market", 960, 68, fond=(0, 0, 0, 0))
+        bloc(d, "brazza-market.cg", 1280, 70, fond=(242, 153, 0, 255))
+
+    calque("travail/fin.png", carte)
+    ffmpeg("-loop", "1", "-framerate", "30", "-i", "travail/fin.png", "-t", f"{FIN:.2f}", "-vf", "format=yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "travail/scene4.mp4")
+
+    def coin(d, image):  # logo en haut a droite, sur toute la video
+        d.ellipse((L - 240, 90, L - 40, 290), fill="white")
+        petit = ImageOps.contain(logo, (170, 170))
+        image.alpha_composite(petit, (L - 140 - petit.width // 2, 190 - petit.height // 2))
+
+    calque("travail/logo.png", coin)
+    Image.new("RGB", (L, 14), (242, 153, 0)).save("travail/barre.png")
+    entrees = [a for i in range(5) for a in ("-i", f"travail/scene{i}.mp4")]
+    entrees += ["-i", "travail/logo.png", "-i", "travail/barre.png", "-i", voix]
+    filtre, courant, offset = [], "0:v", 0.0
+    for i, effet in enumerate(["wipeleft", "slideup", "circleopen", "fade"]):
+        offset += temps[i]
+        filtre.append(f"[{courant}][{i + 1}:v]xfade=transition={effet}:duration={X}:offset={offset:.3f}[x{i}]")
+        courant = f"x{i}"
+    longueur = duree + FIN
+    filtre.append(f"[{courant}][5:v]overlay=0:0[l];[l][6:v]overlay=x='-W+main_w*t/{longueur:.2f}':y=H-h[v]".replace("-W+", "-w+").replace("y=H-h", "y=main_h-h"))
     if os.path.exists("musique.mp3"):  # facultatif : une musique libre de droits
         entrees += ["-stream_loop", "-1", "-i", "musique.mp3"]
-        audio = ["-filter_complex", "[2:a]volume=0.08[m];[1:a]apad[v];[v][m]amix=inputs=2:duration=shortest[a]",
-                 "-map", "0:v", "-map", "[a]"]
-    ffmpeg(*entrees, *audio, "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-t", f"{duree + 1:.2f}", sortie)
+        filtre.append("[7:a]apad[p];[8:a]volume=0.08[m];[p][m]amix=inputs=2:duration=longest[a]")
+    else:
+        filtre.append("[7:a]apad[a]")
+    ffmpeg(*entrees, "-filter_complex", ";".join(filtre), "-map", "[v]", "-map", "[a]", "-r", "30",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-ar", "44100", "-t", f"{longueur:.2f}", sortie)
 
 
 def generer():
@@ -322,7 +321,7 @@ def generer():
     fabriquer_voix(" ".join(s["phrase"] for s in script["scenes"]), "travail/voix.wav")
     nom = f"video-{int(time.time())}.mp4"
     etape("3/3 Montage")
-    monter(script["scenes"], "travail/voix.wav", f"site/{nom}")
+    monter(script["scenes"], "travail/voix.wav", f"site/{nom}", script["sujet"])
     etape("Video terminee")
     with open("publication.json", "w", encoding="utf-8") as f:
         json.dump({"fichier": nom, "sujet": script["sujet"], "legende": script["legende"]}, f, ensure_ascii=False)
