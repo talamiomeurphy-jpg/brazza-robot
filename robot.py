@@ -137,8 +137,11 @@ Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hash
         erreurs = problemes(script)
         if not erreurs:
             avis = gemini_json(
-                "Relis cette publicite. Refuse si elle contient une affirmation inventee, une promesse, "
-                "une personne ou boutique reelle, un sujet politique ou religieux, une faute de francais, "
+                "Relis cette publicite de Brazza-Market. Brazza-Market est L'ANNONCEUR : son nom, brazza-market.cg, "
+                "'notre annuaire', ses hashtags, Brazzaville, ses arrondissements, WhatsApp, MTN, Airtel et "
+                "l'inscription actuellement gratuite sont AUTORISES. Encourager (etre visible, etre trouve) est autorise. "
+                "Refuse seulement : un resultat garanti, un chiffre ou un prix invente, une fonction inventee, "
+                "une personne ou une AUTRE boutique nommee, un temoignage, un sujet politique ou religieux, une faute de francais, "
                 "ou un conseil dangereux. Reponds en JSON {\"ok\": true|false, \"raison\": \"...\"}.\n"
                 + json.dumps(script, ensure_ascii=False))
             if avis.get("ok") is True:
