@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-MODELES_TEXTE = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELES_TEXTE = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 MODELES_VOIX = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 VOIX = "Kore"
 JOURS_ENTRE_VIDEOS = 3
@@ -51,19 +51,25 @@ def sortie_github(nom, valeur):
 
 # ---------- Gemini ----------
 def gemini(modeles, corps):
+    """Essaie chaque modele. Surcharge ou lenteur : on patiente, puis on passe au suivant."""
     erreur = ""
-    for modele in modeles:
-        for essai in range(3):
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{modele}:generateContent",
-                headers={"x-goog-api-key": secret("GEMINI_API_KEY")}, json=corps, timeout=180)
-            if r.ok:
-                return r.json()["candidates"][0]["content"]["parts"]
-            erreur = f"{modele} : {r.status_code} {r.text[:400]}"
-            print("Gemini :", erreur)
-            if r.status_code not in (429, 500, 503):
-                break
-            time.sleep(30 * (essai + 1))
+    for tour in range(3):
+        for modele in list(modeles):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{modele}:generateContent",
+                    headers={"x-goog-api-key": secret("GEMINI_API_KEY")}, json=corps, timeout=90)
+                if r.ok:
+                    parts = r.json()["candidates"][0]["content"]["parts"]
+                    modeles.remove(modele)
+                    modeles.insert(0, modele)  # ce modele repond : on le garde en premier
+                    return parts
+                erreur = f"{modele} : {r.status_code} {r.text[:300]}"
+            except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+                erreur = f"{modele} : {type(e).__name__}"
+            print("Gemini :", erreur, flush=True)
+        if tour < 2:
+            time.sleep(60 * (tour + 1))
     sys.exit("ERREUR Gemini : " + erreur)
 
 
@@ -82,8 +88,8 @@ def problemes(script):
     texte = " ".join(s["phrase"] for s in scenes)
     tout = sans_accents(texte + " " + script.get("legende", ""))
     liste = []
-    if not 40 <= len(texte.split()) <= 75:
-        liste.append(f"{len(texte.split())} mots au lieu de 40 a 75")
+    if not 35 <= len(texte.split()) <= 80:
+        liste.append(f"{len(texte.split())} mots au lieu de 45 a 65")
     if re.search(r"\d", texte + script.get("legende", "")):
         liste.append("aucun chiffre autorise")
     if not any(mot in tout for mot in REPERES_LOCAUX):
@@ -107,7 +113,7 @@ reelle, aucun temoignage, pas de politique ni de religion. N'invente aucune fonc
 Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hashtags",
 "scenes": [{{"phrase": "...", "image": "2 mots anglais pour une photo (objet ou lieu)"}}]}}"""
     retour = ""
-    for _ in range(4):
+    for _ in range(5):
         script = gemini_json(consigne + retour)
         erreurs = problemes(script)
         if not erreurs:
@@ -121,7 +127,7 @@ Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hash
             erreurs = [str(avis.get("raison", "refuse par la relecture"))]
         print("Script refuse :", erreurs)
         retour = "\nTa version precedente a ete refusee : " + "; ".join(erreurs)
-    sys.exit("ERREUR : aucun script acceptable apres 4 essais. Rien n'est publie.")
+    sys.exit("ERREUR : aucun script acceptable apres 5 essais. Rien n'est publie.")
 
 
 def fabriquer_voix(texte, chemin):

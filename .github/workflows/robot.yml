@@ -24,6 +24,7 @@ jobs:
   robot:
     if: github.event_name == 'workflow_dispatch' || vars.AUTO == 'oui'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
     env:
@@ -34,10 +35,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Outils
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
-          pip install requests==2.32.3 pillow==11.0.0
+          pip install requests==2.32.3 pillow==11.0.0 imageio-ffmpeg==0.6.0
+          mkdir -p "$HOME/outils"
+          ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$HOME/outils/ffmpeg"
+          echo "$HOME/outils" >> "$GITHUB_PATH"
+          "$HOME/outils/ffmpeg" -version | head -1
+          test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
       - name: Fabriquer la video
         id: video
         run: python robot.py generer
