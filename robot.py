@@ -127,6 +127,9 @@ Sujets deja traites, a ne pas repeter : {deja}
 Regles : francais simple, avec les accents. 4 phrases courtes, 45 a 65 mots au total. La 1re accroche,
 les 2 suivantes donnent une idee et une action faisable aujourd'hui, la 4e invite a aller sur Brazza-Market.
 Cite un element local (Brazzaville, un arrondissement, WhatsApp, MTN ou Airtel).
+Le public utilise un TELEPHONE : ne parle jamais d'ordinateur, et les images ne doivent pas en montrer.
+La legende non plus ne promet pas de clients. Ecris "actuellement gratuit", jamais seulement "gratuit".
+
 Aucun chiffre, ni en lettres pour des statistiques, aucun prix, aucune promesse, aucune boutique ni personne
 reelle, aucun temoignage, pas de politique ni de religion. N'invente aucune fonction du site.
 Reponds en JSON : {{"sujet": "...", "legende": "texte de publication avec 3 hashtags",
@@ -166,20 +169,48 @@ def fabriquer_voix(texte, chemin):
 
 
 # ---------- Images et montage ----------
-def photo(mots, deja):
-    for recherche in (mots, "african market", "smartphone shopping"):
+def choisir_image(candidates, phrase):
+    parts = [{"text": "Publicite pour des habitants de Brazzaville (Congo) qui utilisent leur telephone. Phrase : " + phrase +
+              "\nChoisis la photo qui montre clairement un contexte africain (personnes africaines, rue ou marche "
+              "d'Afrique subsaharienne). A defaut, un gros plan de telephone sans personne ni ordinateur. "
+              "Refuse tout ordinateur et tout decor visiblement europeen, americain ou asiatique. "
+              "Reponds en JSON {\"choix\": numero} ou {\"choix\": 0} si aucune ne convient."}]
+    for n, (_, contenu) in enumerate(candidates, 1):
+        parts += [{"text": f"Photo {n}"}, {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(contenu).decode()}}]
+    rep = gemini(MODELES_TEXTE, {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json"}})
+    n = json.loads("".join(p.get("text", "") for p in rep)).get("choix", 0)
+    return candidates[n - 1][0] if isinstance(n, int) and 1 <= n <= len(candidates) else None
+
+
+def photo(mots, deja, phrase):
+    locales = [f for f in (os.listdir("photos") if os.path.isdir("photos") else [])
+               if f.lower().endswith((".jpg", ".jpeg", ".png")) and f not in deja]
+    if locales:  # tes propres photos passent en premier
+        f = random.choice(locales)
+        deja.add(f)
+        return ImageOps.exif_transpose(Image.open(os.path.join("photos", f))).convert("RGB")
+    candidates = []
+    for recherche in ("african " + mots, "african smartphone", "africa market people"):
         r = requests.get("https://pixabay.com/api/", params={
             "key": secret("PIXABAY_API_KEY"), "q": recherche[:100], "image_type": "photo",
             "safesearch": "true", "per_page": 30}, timeout=60)
         r.raise_for_status()
-        choix = [h for h in r.json()["hits"] if h["id"] not in deja]
-        if choix:
-            h = random.choice(choix[:10])
-            deja.add(h["id"])
-            contenu = requests.get(h["largeImageURL"], timeout=60)
-            contenu.raise_for_status()
-            return Image.open(io.BytesIO(contenu.content)).convert("RGB")
+        choix = [h for h in r.json()["hits"] if h["id"] not in deja
+                 and h["id"] not in [c[0]["id"] for c in candidates]
+                 and not any(x in h.get("tags", "") for x in ("laptop", "computer", "notebook"))]
+        for h in choix[:3]:
+            apercu = requests.get(h["webformatURL"], timeout=60)
+            apercu.raise_for_status()
+            candidates.append((h, apercu.content))
+    h = choisir_image(candidates, phrase) if candidates else None
+    if h:
+        deja.add(h["id"])
+        contenu = requests.get(h["largeImageURL"], timeout=60)
+        contenu.raise_for_status()
+        return Image.open(io.BytesIO(contenu.content)).convert("RGB")
+    print("Aucune photo adaptee : fond uni.")
     return Image.new("RGB", (L, H), (20, 90, 50))
+
 
 
 def couper(dessin, texte, police, largeur):
@@ -224,7 +255,7 @@ def monter(scenes, voix, sortie):
     for i, s in enumerate(scenes):
         t = duree * len(s["phrase"]) / total + (1.0 if i == 3 else 0)
         images = int(t * 30) + 1
-        ImageOps.fit(photo(s["image"], deja), (L, H)).save(f"travail/fond{i}.jpg", quality=92)
+        ImageOps.fit(photo(s["image"], deja, s["phrase"]), (L, H)).save(f"travail/fond{i}.jpg", quality=92)
         habillage(s["phrase"], f"travail/texte{i}.png")
         etape(f"Montage de la scene {i + 1}/4")
         filtre = (f"[0:v]scale={L*2}:{H*2},zoompan=z='min(zoom+0.0006,1.15)':d={images}:"
