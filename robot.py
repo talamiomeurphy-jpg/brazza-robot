@@ -55,6 +55,75 @@ def sortie_github(nom, valeur):
             f.write(f"{nom}={valeur}\n")
 
 
+# ---------- Suivi pour le tableau de bord ----------
+def github(methode, chemin, **options):
+    depot = os.environ.get("GITHUB_REPOSITORY", "")
+    base = chemin if chemin.startswith("https://") else f"https://api.github.com/repos/{depot}/{chemin}"
+    entetes = {"Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""), "Accept": "application/vnd.github+json"}
+    entetes.update(options.pop("headers", {}))
+    return requests.request(methode, base, headers=entetes, timeout=options.pop("timeout", 30), **options)
+
+
+def signaler(nom_etape, erreur=None):
+    """Ecrit etat.json sur la branche 'etat'. Ne doit jamais faire echouer le robot."""
+    if not os.environ.get("GH_TOKEN"):
+        return
+    try:
+        r = github("GET", "contents/etat.json?ref=etat")
+        ancien, sha = {}, None
+        if r.ok:
+            sha = r.json()["sha"]
+            ancien = json.loads(base64.b64decode(r.json()["content"]))
+        else:
+            github("POST", "git/refs", json={"ref": "refs/heads/etat", "sha": os.environ.get("GITHUB_SHA", "")})
+            r = github("GET", "contents/etat.json?ref=etat")
+            if r.ok:
+                sha = r.json()["sha"]
+        maintenant = datetime.now(HEURE_CONGO).isoformat(timespec="seconds")
+        echecs = ancien.get("echecs", [])
+        if erreur:
+            echecs = (echecs + [{"date": maintenant, "etape": ancien.get("etape", ""), "erreur": erreur[:300]}])[-60:]
+        contenu = {"etape": nom_etape, "maj": maintenant, "run": os.environ.get("GITHUB_RUN_ID", ""),
+                   "mode": "production" if os.environ.get("PUBLIER") == "oui" else "essai",
+                   "erreur": (erreur or "")[:300], "echecs": echecs}
+        corps = {"message": "etat", "branch": "etat",
+                 "content": base64.b64encode(json.dumps(contenu, ensure_ascii=False).encode()).decode()}
+        if sha:
+            corps["sha"] = sha
+        github("PUT", "contents/etat.json", json=corps)
+    except Exception as e:  # le suivi est secondaire
+        print("Suivi indisponible :", type(e).__name__)
+
+
+def archiver(chemin, nom, sujet):
+    """Garde la video publiee dans les Releases GitHub."""
+    try:
+        r = github("POST", "releases", json={"tag_name": nom[:-4], "name": sujet, "body": sujet})
+        r.raise_for_status()
+        url = r.json()["upload_url"].split("{")[0] + "?name=" + nom
+        with open(chemin, "rb") as f:
+            github("POST", url, data=f.read(), headers={"Content-Type": "video/mp4"}, timeout=300).raise_for_status()
+        return True
+    except Exception as e:
+        print("Attention : archivage impossible :", type(e).__name__, e)
+        return False
+
+
+def archives():
+    """Remet en ligne les videos archivees, pour les regarder dans le tableau de bord."""
+    os.makedirs("site", exist_ok=True)
+    recentes = [h["fichier"] for h in lire_historique() if h.get("fichier")][-20:]
+    for nom in recentes:
+        try:
+            r = requests.get(f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{nom[:-4]}/{nom}",
+                             timeout=120)
+            r.raise_for_status()
+            with open(os.path.join("site", nom), "wb") as f:
+                f.write(r.content)
+        except Exception as e:
+            print("Archive absente :", nom, type(e).__name__)
+
+
 # ---------- Gemini ----------
 def etape(message):
     print(datetime.now(HEURE_CONGO).strftime("%H:%M:%S"), message, flush=True)
@@ -225,16 +294,21 @@ def generer():
     os.makedirs("travail", exist_ok=True)
     os.makedirs("site", exist_ok=True)
     etape("1/3 Ecriture du texte")
+    signaler("texte")
     script = ecrire_script(historique)
     print(json.dumps(script, ensure_ascii=False, indent=2))
     etape("2/3 Voix")
+    signaler("voix")
     fabriquer_voix(" ".join(s["phrase"] for s in script["scenes"]), "travail/voix.wav")
     nom = f"video-{int(time.time())}.mp4"
     etape("3/3 Montage")
+    signaler("montage")
     monter(script["scenes"], "travail/voix.wav", f"site/{nom}", script["sujet"])
     etape("Video terminee")
+    signaler("mise_en_ligne")
     with open("publication.json", "w", encoding="utf-8") as f:
-        json.dump({"fichier": nom, "sujet": script["sujet"], "legende": script["legende"]}, f, ensure_ascii=False)
+        json.dump({"fichier": nom, "sujet": script["sujet"], "legende": script["legende"],
+                   "medias": [s["media"] for s in script["scenes"]]}, f, ensure_ascii=False)
     sortie_github("video", nom)
 
 
@@ -287,6 +361,7 @@ def publier():
     for org in orgs:
         canaux += donnees(buffer("query($i: ChannelsInput!) { channels(input: $i) { id service name } }",
                                  {"i": {"organizationId": org["id"]}}))["channels"]
+    signaler("publication")
     envois, echecs = {}, []
     for service in ("facebook", "tiktok"):
         canal = next((c for c in canaux if c["service"] == service), None)
@@ -297,19 +372,47 @@ def publier():
             echecs.append(service)
     if envois:  # on note tout de suite, pour ne jamais publier deux fois
         historique = lire_historique()
-        historique.append({"date": datetime.now(HEURE_CONGO).date().isoformat(), "sujet": pub["sujet"]})
-        with open("historique.json", "w", encoding="utf-8") as f:
-            json.dump(historique, f, ensure_ascii=False, indent=1)
+        entree = {"date": datetime.now(HEURE_CONGO).date().isoformat(), "sujet": pub["sujet"],
+                  "legende": pub["legende"], "medias": pub.get("medias", []),
+                  "reseaux": {s: ("envoyé" if s in envois else "échec") for s in ("facebook", "tiktok")}}
+        historique.append(entree)
+        ecrire_historique(historique)
+        if archiver(os.path.join("site", pub["fichier"]), pub["fichier"], pub["sujet"]):
+            entree["fichier"] = pub["fichier"]
+            ecrire_historique(historique)
         time.sleep(150)
-    for service, ident in envois.items():
-        post = donnees(buffer("query($i: PostInput!) { post(input: $i) { status error { message } } }",
-                              {"i": {"id": ident}}))["post"]
-        print(service, ":", post["status"], post.get("error") or "")
-        if post["status"] == "error":
-            echecs.append(service)
+        for service, ident in envois.items():
+            try:
+                post = donnees(buffer("query($i: PostInput!) { post(input: $i) { status error { message } } }",
+                                      {"i": {"id": ident}}))["post"]
+            except (SystemExit, Exception) as e:
+                print(service, ": statut illisible", e)
+                continue
+            print(service, ":", post["status"], post.get("error") or "")
+            if post["status"] == "error":
+                echecs.append(service)
+                entree["reseaux"][service] = "échec"
+            elif post["status"] == "sent":
+                entree["reseaux"][service] = "publié"
+        ecrire_historique(historique)
     if echecs:
         sys.exit("ERREUR : publication en echec sur " + ", ".join(echecs))
+    signaler("termine")
+
+
+def ecrire_historique(historique):
+    with open("historique.json", "w", encoding="utf-8") as f:
+        json.dump(historique, f, ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":
-    {"generer": generer, "publier": publier}[sys.argv[1]]()
+    commande = sys.argv[1]
+    try:
+        {"generer": generer, "publier": publier, "archives": archives, "essai_fini": lambda: signaler("essai_termine")}[commande]()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            signaler("echec", e.code)
+        raise
+    except Exception as e:
+        signaler("echec", f"{type(e).__name__} : {e}")
+        raise

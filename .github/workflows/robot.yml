@@ -29,6 +29,7 @@ jobs:
       name: github-pages
     env:
       PYTHONUNBUFFERED: "1"
+      GH_TOKEN: ${{ github.token }}
       PUBLIER: ${{ (github.event_name == 'schedule' || inputs.mode == 'publier') && 'oui' || 'non' }}
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +62,9 @@ jobs:
       - name: Noter la derniere video
         if: steps.video.outputs.video != ''
         run: echo '{"video":"${{ steps.video.outputs.video }}"}' > site/dernier.json
+      - name: Remettre les videos archivees
+        if: steps.video.outputs.video != ''
+        run: python robot.py archives
       - name: Preparer la mise en ligne
         if: steps.video.outputs.video != ''
         uses: actions/upload-pages-artifact@v3
@@ -73,6 +77,9 @@ jobs:
       - name: Lien de la video
         if: steps.video.outputs.video != ''
         run: echo "Video a regarder → ${{ steps.pages.outputs.page_url }}${{ steps.video.outputs.video }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Fin de l'essai
+        if: steps.video.outputs.video != '' && env.PUBLIER != 'oui'
+        run: python robot.py essai_fini
       - name: Publier sur Facebook et TikTok
         if: steps.video.outputs.video != '' && env.PUBLIER == 'oui'
         run: python robot.py publier
