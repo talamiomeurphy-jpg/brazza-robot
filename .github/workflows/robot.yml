@@ -57,6 +57,7 @@ jobs:
         run: python robot.py generer
         env:
           PROGRAMME: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
+          PROCHAINE: ${{ vars.PROCHAINE }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       - name: Noter la derniere video

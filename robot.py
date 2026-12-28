@@ -283,13 +283,25 @@ def monter(scenes, voix, sortie, titre=""):
                     "--props=donnees.json", "--log=error"], cwd="remotion", check=True, timeout=900)
 
 
+def date_prevue(historique, choisie):
+    """La date choisie dans le tableau de bord passe avant la regle des 3 jours, jusqu'a la publication."""
+    dernier = date.fromisoformat(historique[-1]["date"]) if historique else None
+    try:
+        voulue = date.fromisoformat(choisie.strip())
+        if not dernier or voulue > dernier:
+            return voulue
+    except ValueError:
+        pass
+    return dernier + timedelta(days=JOURS_ENTRE_VIDEOS) if dernier else None
+
+
 def generer():
     historique = lire_historique()
     aujourdhui = datetime.now(HEURE_CONGO).date()
-    if os.environ.get("PROGRAMME") == "oui" and historique:
-        ecart = (aujourdhui - date.fromisoformat(historique[-1]["date"])).days
-        if ecart < JOURS_ENTRE_VIDEOS:
-            print(f"Derniere video il y a {ecart} jour(s) : rien a faire aujourd'hui.")
+    if os.environ.get("PROGRAMME") == "oui":
+        prevue = date_prevue(historique, os.environ.get("PROCHAINE", ""))
+        if prevue and aujourdhui < prevue:
+            print(f"Prochaine video prevue le {prevue} : rien a faire aujourd'hui.")
             return
     os.makedirs("travail", exist_ok=True)
     os.makedirs("site", exist_ok=True)
