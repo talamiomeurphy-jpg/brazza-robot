@@ -58,6 +58,9 @@ jobs:
           PROGRAMME: ${{ github.event_name == 'schedule' && 'oui' || 'non' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      - name: Noter la derniere video
+        if: steps.video.outputs.video != ''
+        run: echo '{"video":"${{ steps.video.outputs.video }}"}' > site/dernier.json
       - name: Preparer la mise en ligne
         if: steps.video.outputs.video != ''
         uses: actions/upload-pages-artifact@v3
