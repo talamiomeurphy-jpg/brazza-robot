@@ -200,7 +200,25 @@ def lister_medias():
                   if f.lower().startswith(("photo_", "site_", "app_")) and f.lower().endswith((".png", ".jpg", ".jpeg")))
 
 
+def images_fraiches(historique):
+    """4 images : les moins utilisees d'abord, et au plus 2 venant d'une meme video passee."""
+    toutes = lister_medias()
+    random.shuffle(toutes)
+    videos = [set(h.get("medias") or []) for h in historique]
+    usages = {m: sum(m in v for v in videos) for m in toutes}
+    dernier = {m: max((i for i, v in enumerate(videos) if m in v), default=-1) for m in toutes}
+    toutes.sort(key=lambda m: (usages[m], dernier[m] if usages[m] else 0))
+    choix = []
+    for m in toutes:
+        if all(len(v & set(choix + [m])) <= 2 for v in videos):
+            choix.append(m)
+        if len(choix) == 4:
+            return choix
+    return toutes[:4]
+
+
 def ecrire_script(historique):
+    fraiches = images_fraiches(historique)
     rubrique = RUBRIQUES[int(os.environ.get("GITHUB_RUN_NUMBER", "0")) % len(RUBRIQUES)]
     deja = "; ".join(h["sujet"] for h in historique[-30:]) or "aucun"
     consigne = f"""Tu ecris une video verticale de 20 a 30 secondes pour Brazza-Market (brazza-market.cg),
@@ -217,7 +235,8 @@ La legende non plus ne promet pas de clients. Ecris "actuellement gratuit", jama
 
 Aucun chiffre, ni en lettres pour des statistiques, aucun prix, aucune promesse, aucune boutique ni personne
 reelle, aucun temoignage, pas de politique ni de religion. N'invente aucune fonction du site.
-Images disponibles (leur nom dit ce qu'elles montrent) : {", ".join(random.sample(lister_medias(), len(lister_medias())))}.
+Images disponibles (leur nom dit ce qu'elles montrent) : {", ".join(random.sample(fraiches, len(fraiches)))}.
+Utilise CHACUNE de ces quatre images une fois et adapte tes phrases a ce qu'elles montrent.
 Chaque scene DOIT avoir "media" = le nom exact d'une image de la liste, la plus proche de la phrase.
 Quatre images differentes. N'utilise aucune autre image. site_ et app_ sont des captures de Brazza-Market.
 Reponds en JSON : {{"sujet": "titre accrocheur de 3 a 6 mots", "legende": "texte de publication avec 3 hashtags",
@@ -226,6 +245,8 @@ Reponds en JSON : {{"sujet": "titre accrocheur de 3 a 6 mots", "legende": "texte
     for _ in range(5):
         script = gemini_json(consigne + retour)
         erreurs = problemes(script)
+        if not erreurs and any(x["media"] not in fraiches for x in script["scenes"]):
+            erreurs = ["une image ne figure pas dans la liste proposee"]
         if not erreurs:
             avis = gemini_json(
                 "Relis cette publicite de Brazza-Market. Brazza-Market est L'ANNONCEUR : son nom, brazza-market.cg, "
