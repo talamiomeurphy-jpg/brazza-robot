@@ -279,7 +279,14 @@ def fabriquer_voix(texte, chemin):
 
 
 # ---------- Images et montage ----------
+def choisir_musique():
+    """Fait tourner les fichiers .mp3 du dossier musique, un par publication."""
+    pistes = sorted(f for f in os.listdir("musique") if f.lower().endswith(".mp3")) if os.path.isdir("musique") else []
+    return os.path.join("musique", pistes[len(lire_historique()) % len(pistes)]) if pistes else None
+
+
 def monter(scenes, voix, sortie, titre=""):
+    piste = choisir_musique()
     with wave.open(voix) as w:
         duree = w.getnframes() / w.getframerate()
     if not 12 <= duree <= 45:
@@ -288,7 +295,7 @@ def monter(scenes, voix, sortie, titre=""):
     shutil.rmtree(public, ignore_errors=True)
     os.makedirs(public)
     total = sum(len(s["phrase"]) for s in scenes)
-    donnees_video = {"titre": titre, "musique": os.path.exists("musique.mp3"), "scenes": []}
+    donnees_video = {"titre": titre, "musique": bool(piste), "scenes": []}
     for s in scenes:
         shutil.copy(os.path.join("medias", s["media"]), public)
         donnees_video["scenes"].append({"media": s["media"], "phrase": s["phrase"],
@@ -296,7 +303,7 @@ def monter(scenes, voix, sortie, titre=""):
     shutil.copy("medias/logo.png", public)
     shutil.copy(voix, os.path.join(public, "voix.wav"))
     if donnees_video["musique"]:
-        shutil.copy("musique.mp3", public)
+        shutil.copy(piste, os.path.join(public, "musique.mp3"))
     with open("remotion/donnees.json", "w", encoding="utf-8") as f:
         json.dump(donnees_video, f, ensure_ascii=False)
     etape("Animation avec Remotion (quelques minutes)")
